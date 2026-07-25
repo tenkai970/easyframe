@@ -1,9 +1,9 @@
-from   dotenv import load_dotenv
+from   Code.scripts.logger import create_logger
+from   dotenv   import load_dotenv
 from   typing   import Literal
 from   datetime import datetime
 import pandas   as pd
-import logging
-import colorlog
+import subprocess
 import copy
 import time
 import sys
@@ -12,43 +12,39 @@ import os
 
 load_dotenv()
 os.chdir(os.getenv('ROOT_DIR'))
+logger = create_logger()
 
-handler = colorlog.StreamHandler(sys.stdout)
-handler.setFormatter(colorlog.ColoredFormatter(
-    '%(log_color)s%(message)s',
-    log_colors={
-        'DEBUG': 'cyan',
-        'INFO': 'green',
-        'WARNING': 'yellow',
-        'ERROR': 'red',
-        'CRITICAL': 'bold_red',
-    }
-))
+REQUIRED_ENV_VARS = ['ROOT_DIR', 'INPUT_', 'OUTPUT_']
 
-logger = logging.getLogger(__name__)
-logger.addHandler(handler)
-logger.setLevel(logging.INFO)
-logger.propagate = False
+def _check_env_vars(keys: list[str]) -> None:
+    missing_or_empty = [k for k in keys if not os.getenv(k)]
+    if missing_or_empty:
+        logger.error(
+            "Не заданы обязательные переменные окружения: %s. "
+            "Проверь .env файл в корне проекта или запусти ~check_env.py",
+            missing_or_empty
+        )
+        raise EnvironmentError(f"Пустые или отсутствующие переменные .env: {missing_or_empty}")
 
-
+_check_env_vars(REQUIRED_ENV_VARS)
 
 class Object:
 
     _dpath = os.getenv('INPUT_')
     _epath = os.getenv('OUTPUT_')
 
-    def __init__(self, pth, sep = ';', s_name = 0, mpath: str = None, epath: str = None):
+    def __init__(self, pth, sep = ';', s_name = 0, ipath: str = None, epath: str = None):
         self.path   =  pth
         self.s_name =  s_name
         self.epath  =  epath or self._epath
-        self.mpath  =  mpath or self._dpath
+        self.ipath  =  ipath or self._dpath
         self.data   =  self.to_df(pth, sep)
         self.name   =  f"{os.path.splitext(pth)[0]}_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
 
 
     def to_df(self, filepath: str, sep: str = ';') -> pd.DataFrame | None:
         ext = os.path.splitext(filepath)[1].lower()
-        full_path = os.path.join(self.mpath, filepath)
+        full_path = os.path.join(self.ipath, filepath)
         try:
             if ext == '.xlsx':
                 with pd.ExcelFile(full_path, engine='openpyxl') as xls:
@@ -67,7 +63,7 @@ class Object:
             elif ext in ('.csv', '.txt'):
                 df = pd.read_csv(full_path, sep=sep)
                 logger.info(
-                    "Файл '%s' открылся с разделителем '%s' shape = %s\n",
+                    "Файл '%s' открылся с разделителем '%s'\nshape = %s\n",
                     filepath, sep, df.shape
                 )
                 return df
@@ -238,12 +234,26 @@ class Object:
         return self
 
 
-    def export(self, name: str = None, index: bool = False):
+    def export(self,
+               name: str = None,
+               index: bool = False,
+               ex_type: Literal['xlsx', 'csv'] = 'xlsx',
+               sep: str = ',') -> 'Object':
         if not self._ensure_data('Экспорт'):
             return self
         name = name or self.name
-        self.data.to_excel(os.path.join(self.epath, name) + '.xlsx', index=index)
-        os.startfile(self.epath)
+        if   ex_type  == 'xlsx':
+            self.data.to_excel(os.path.join(self.epath, name) + '.xlsx', index=index)
+        elif ex_type  == 'csv':
+            self.data.to_csv(
+                os.path.join(self.epath, name) + '.csv',
+                sep=sep,
+                index=index,
+                encoding='utf-8-sig')
+        else:
+            logger.warning("Неизвестный формат экспорта: '%s' — экспорт не выполнен", ex_type)
+            return self
+        self._open_folder(self.epath)
         return self
 
     def join(self,
@@ -252,10 +262,10 @@ class Object:
              how: Literal['left', 'right', 'inner', 'outer', 'cross'] = 'left',
              left_on: str | list = None,
              right_on: str | list = None,
-             inplace: bool = False) -> 'Object | None':
+             inplace: bool = False) -> 'Object':
 
         if not self._ensure_data(f'Join') or not joined._ensure_data(f'Join с {joined.name}'):
-            return self if not inplace else None
+            return self
 
         def _as_list(x):
             return x if isinstance(x, list) else [x]
@@ -299,11 +309,120 @@ class Object:
             self.data = merged
             return self
         else:
-            result = copy.copy(self)  # или через _from_data, как обсуждали ранее
+            result = copy.copy(self)
             result.data = merged
             result.name = f"{self.name}_join_{joined.name}"
             result.path = ''
             return result
+
+    def concat(
+            self,
+            *objects: 'Object',
+            axis: Literal[0, 1] = 0,
+            inplace = False,
+            ) -> 'Object':
+
+        if not self._ensure_data(f'concat {self.name}'):
+            return self
+
+        valid = [obj for obj in objects if obj._ensure_data(f'Concat: {obj.name}')]
+        valid.insert(0, self)
+
+        if len(valid) < 2:
+            logger.warning(
+                "Недостаточно валидных объектов для concat: %s из %s — операция отменена",
+                len(valid), len(objects)
+            )
+            return self
+
+        if len(valid) < len(objects):
+            logger.warning(
+                "Пропущено %s объект(ов) с пустыми данными при concat",
+                len(objects) - len(valid)
+            )
+
+        conc = pd.concat([obj.data for obj in valid], axis=axis, ignore_index=True)
+
+        if inplace:
+            self.data = conc
+            return self
+
+        concat = copy.copy(valid[0])
+        concat.data = conc
+        concat.name = f"concat_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
+        concat.path = ''
+
+        logger.info(
+            "Concat выполнен: %s объектов, итоговый shape=%s",
+            len(valid), concat.shape
+        )
+        return concat
+
+    def list_unconcatenate(self,
+                           column       : str,
+                           dtype        : str = None,
+                           sep          : str = ',',
+                           only_list    : bool = True,
+                           inplace      : bool = False
+                           ) -> 'Object':
+
+        if not self._ensure_data(f'list_unconcatenate'):
+            return self
+
+        if dtype is not None:
+            try:
+                pd.api.types.pandas_dtype(dtype)
+            except TypeError:
+                logger.error("Неподдерживаемый тип '%s' — приведение отменено", dtype)
+                return self
+
+        if column not in self.data.columns:
+            logger.error("Колонки'%s нет в %s' — приведение отменено", column, self.name)
+            return self
+
+        def _try_cast(value, dtype):
+            try:
+                if dtype is None or dtype == 'numeric':
+                    res = pd.to_numeric(value, errors='raise')  # raise, чтобы ошибку поймал try/except снаружи
+                else:
+                    res = pd.Series([value]).astype(dtype).iloc[0]
+                return res
+            except Exception as ex:
+                logger.warning("Не удалось привести значение '%s' к типу %s:\n %s\n", value, dtype, ex)
+                return None
+            # except (ValueError, TypeError,OverflowError):
+            #     return None
+
+        parsed = self.data.copy()
+        parsed[f'{column}_'] = parsed[column].apply(lambda x: str(x).split(sep))
+        parsed.drop(columns=column, inplace=True)
+        parsed = parsed.explode(column=f'{column}_')
+
+
+        before = parsed.shape[0]
+        parsed[f'{column}_'] = parsed[f'{column}_'].apply(lambda x: _try_cast(x, dtype))
+        parsed = parsed.dropna(subset=[f'{column}_'])
+        after = parsed.shape[0]
+
+        if before != after:
+            logger.warning(
+                "Отброшено %s битых значений в колонке '%s' (было %s строк, стало %s)",
+                before - after, f'{column}_', before, after
+            )
+
+        if only_list:
+            parsed = parsed[f'{column}_']
+
+        if inplace:
+            self.data = parsed
+            return self
+        else:
+            result = copy.copy(self)
+            result.data = parsed
+            result.name = f"_unconcatenate_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
+            result.path = ''
+            return result
+
 
     @property
     def shape(self):
@@ -317,44 +436,14 @@ class Object:
     def dtypes(self):
         return self.data.dtypes if self.data is not None else None
 
-    @classmethod
-    def concat(
-            cls,
-            *objects: 'Object',
-            axis: Literal[0, 1] = 0) -> 'Object | None':
-
-        valid = [obj for obj in objects if obj._ensure_data(f'Concat: {obj.name}')]
-
-        if len(valid) < 2:
-            logger.warning(
-                "Недостаточно валидных объектов для concat: %s из %s — операция отменена",
-                len(valid), len(objects)
-            )
-            return None
-
-        if len(valid) < len(objects):
-            logger.warning(
-                "Пропущено %s объект(ов) с пустыми данными при concat",
-                len(objects) - len(valid)
-            )
-
-        merged = pd.concat([obj.data for obj in valid], axis=axis, ignore_index=True)
-
-        result = copy.copy(valid[0])
-        result.data = merged
-        result.name = f"concat_{len(valid)}_frames_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}"
-        result.path = ''
-
-        logger.info(
-            "Concat выполнен: %s объектов, итоговый shape=%s",
-            len(valid), result.shape
-        )
-        return result
-
-
-
-
-
-
-
-
+    @staticmethod
+    def _open_folder(path: str) -> None:
+        try:
+            if sys.platform == 'win32':
+                os.startfile(path)
+            elif sys.platform == 'darwin':
+                subprocess.run(['open', path], check=True)
+            else:  # linux и прочие unix-подобные
+                subprocess.run(['xdg-open', path], check=True)
+        except Exception as ex:
+            logger.warning("Не удалось открыть папку '%s': %s", path, ex)
