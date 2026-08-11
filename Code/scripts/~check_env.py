@@ -7,7 +7,11 @@
 from pathlib import Path
 
 # Ключи, которые ДОЛЖНЫ быть в .env для работы проекта
-REQUIRED_KEYS = ['ROOT_DIR', 'INPUT_', 'OUTPUT_']
+REQUIRED_KEYS = [
+    'ROOT_DIR', 'INPUT_', 'OUTPUT_',
+    'MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_USER', 'MYSQL_PASSWORD',
+    'CLICKHOUSE_HOST', 'CLICKHOUSE_PORT', 'CLICKHOUSE_USER', 'CLICKHOUSE_PASSWORD',
+]
 
 
 def find_project_root(marker: str = '.git') -> Path:

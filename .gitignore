@@ -1,6 +1,6 @@
 .idea/
-/Datasets/*
-!/Datasets/.gitkeep
+/Input/*
+!/Input/.gitkeep
 
 /Output/*
 !/Output/.gitkeep
