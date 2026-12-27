@@ -1,80 +1,181 @@
 # Easyframe
 
-Инструменты для работы с таблицами на основе `pandas`: чтение и экспорт файлов, обработка DataFrame и запросы к ClickHouse и MySQL. Для новых сценариев можно использовать отдельные функции; класс `Object` также доступен для существующего кода и ноутбуков.
+Easyframe помогает собрать выгрузку из файлов и баз данных в Jupyter. Данные из CSV, TXT, Excel, ClickHouse и MySQL можно объединить в pandas, очистить, свести в отчёт и сохранить в XLSX или CSV.
+
+Для новой задачи скопируйте подходящий [ноутбук из Code](Code/) в `work_case/`. В этих примерах функции из [functions.py](Code/scripts/functions.py) работают с обычными `pandas.DataFrame`, поэтому между вызовами можно использовать любые методы pandas.
+
+[Установка](#установка) · [Быстрый старт](#быстрый-старт) · [Шаблоны](#шаблоны) · [Запросы к базам данных](#запросы-к-базам-данных) · [Справочники](#справочники)
 
 ## Установка
 
-Из корня проекта создайте виртуальное окружение и установите зависимости:
+Рекомендуемая версия для локального запуска — Python 3.11. Выполните команды из корня проекта. Для сборки `mysqlclient` могут понадобиться системные библиотеки MySQL или MariaDB.
 
-```bash
+**Windows · PowerShell**
+
+```powershell
 python -m venv .venv
-source .venv/bin/activate          # Linux / macOS
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r reqirements.txt
 ```
 
-На Windows активация: `.venv\Scripts\activate`. Для `mysqlclient` могут понадобиться системные библиотеки MySQL или MariaDB.
+**Linux и macOS · Bash**
 
-Создайте в корне проекта `.env` и укажите пути к проекту, входным и выходным файлам:
-
-```dotenv
-ROOT_DIR=/путь/к/easyframe
-INPUT_=/путь/к/easyframe/Input
-OUTPUT_=/путь/к/easyframe/Output
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-Эти переменные обязательны при импорте модулей проекта. Для подключения к базе дополнительно укажите её параметры — [пример настройки](.docs/database.md#настройка). Не публикуйте `.env` с паролями.
+### Пути к файлам
+
+Укажите абсолютные пути в переменных окружения или в локальном файле `.env` в корне проекта. Замените путь к проекту во всех трёх строках.
+
+```dotenv
+ROOT_DIR=D:/Projects/Easyframe
+INPUT_=D:/Projects/Easyframe/Input
+OUTPUT_=D:/Projects/Easyframe/Output
+```
+
+При импорте `functions`, `db` или `processing` загрузчик проверяет все три переменные и меняет рабочую папку на `ROOT_DIR`. Убедитесь, что каталоги существуют. Для работы только с файлами параметры базы не нужны.
+
+**Не записывайте пароли в отслеживаемый Git файл.** Проверьте `git ls-files -- .env`. Если команда выводит `.env`, задавайте учётные данные через переменные окружения вне репозитория.
+
+### Запуск Jupyter
+
+```bash
+python -m jupyterlab
+```
+
+Выберите ядро из созданного окружения. Рабочей папкой ядра должен быть корень проекта, чтобы был доступен импорт `Code.scripts`. Проверить текущую папку в ноутбуке можно командой `%pwd`, сменить её — `%cd D:/Projects/Easyframe`.
 
 ## Быстрый старт
 
-```python
-from Code.scripts.functions import read_file, cast, drop_cols, export
+### Объединить две таблицы по ID
 
-# read_file возвращает pandas.DataFrame; также можно использовать pd.read_csv / pd.read_excel.
-df = read_file("users.csv")
-df = cast(df, "id", "Int64", mode="clear")
-df = drop_cols(df, "temporary_column")
-export(df, name="users_clean", ex_type="xlsx")
+Положите в `Input/` файлы `orders.csv` с разделителем `;` и `clients.xlsx`. В обоих нужен столбец `client_id`. Если в справочнике клиентов каждому ID соответствует одна строка, результат сохранит число строк исходной выгрузки заказов.
+
+```python
+from Code.scripts.functions import read_file, join_df, export
+
+a = read_file('orders.csv', sep=';')
+b = read_file('clients.xlsx')
+
+joined = join_df(a, b, on='client_id', how='left')
+export(joined, name='orders_with_clients')
 ```
 
-Функции обработки возвращают `DataFrame`; `list_unconcatenate` может вернуть `Series`. Результат нужно присвоить переменной. `export` сохраняет файл и возвращает исходный DataFrame; после сохранения он пытается открыть папку.
+Результат появится в `Output/orders_with_clients.xlsx`. По умолчанию `export` сохраняет таблицу без индекса и пытается открыть папку с результатом.
 
-## Функции и Object
+### Собрать два файла в один и удалить дубликаты
 
-В [functions.py](Code/scripts/functions.py) собраны отдельные функции для чтения, обработки, объединения и экспорта таблиц. Они работают с обычными pandas-объектами; аргументы и примеры каждой функции описаны в [справочнике](.docs/functions.md).
+Возьмите две выгрузки с одинаковыми столбцами. В примере удаляются только полностью совпадающие строки. Для удаления повторов по ключу передайте в `deduplicate` аргумент `subset='order_id'`.
 
-Класс [Object](Code/scripts/processing.py) **(устаревший интерфейс)** сохранён для существующего кода и ноутбуков. Его методы и цепочки вызовов описаны в [прежнем руководстве](.docs/object-legacy.md); для новых сценариев можно использовать функции.
+```python
+from Code.scripts.functions import read_file, concat_objects, deduplicate, export
 
-## Возможности
+a = read_file('january.xlsx')
+b = read_file('february.xlsx')
 
-- Чтение CSV, TXT и XLSX и экспорт в CSV или XLSX.
-- Приведение типов, переименование и выбор столбцов, заполнение пропусков, замена значений и удаление дубликатов.
-- Объединение и конкатенация таблиц, разворачивание списков из строк.
-- Запросы к ClickHouse и MySQL с параметрами, результат — DataFrame.
-- Класс `Object` (устаревший интерфейс) в `Code/scripts/processing.py` для существующих ноутбуков.
+combined = concat_objects(a, b, axis=0)
+combined = deduplicate(combined)
+export(combined, name='orders_combined', ex_type='csv', sep=';')
+```
 
-## Документация
+Сохраняйте результат преобразования в переменную. Это относится также к `cast`, `rename_cols`, `drop_cols`, `fill_missing` и `replace_values`.
 
-| Задача | Документация |
+## Шаблоны
+
+В [Code](Code/) и [Functions templates](.docs/Functions%20templates/) лежат одинаковые функциональные примеры. В двух других наборах те же задачи показаны через pandas и прежний класс `Object`.
+
+| Набор | Чтение | Объединение | Экспорт |
+|---|---|---|---|
+| [Functions templates](.docs/Functions%20templates/) | `read_file()` | `join_df()` | `export()` |
+| [Pandas templates](.docs/Pandas%20templates/) | `pd.read_csv()`, `pd.read_excel()` | `a.merge()` | `df.to_excel()` |
+| [Object templates](.docs/Object%20templates/) | `Object()` | `a.join_df()` | `obj.export()` |
+
+В варианте pandas пути к файлам задаются в первой ячейке. Из модулей проекта используются только классы подключения к БД. Класс `Object` сохранён для совместимости со старыми ноутбуками.
+
+| Ноутбук | Для чего использовать |
 |---|---|
-| Обрабатывать DataFrame и работать с файлами | [Функции и файлы](.docs/functions.md) |
-| Подключиться к ClickHouse | [ClickHouseConn](.docs/database.md#clickhouseconn) · [utc в ClickHouse](.docs/database.md#clickhouse-аргумент-utc-и-время) |
-| Подключиться к MySQL | [MySQLConn](.docs/database.md#mysqlconn) |
-| Использовать класс `Object` | [Руководство по Object (устаревший интерфейс)](.docs/object-legacy.md) |
+| [1. join_new](Code/1.%20join_new.ipynb) | Объединить CSV и Excel по общему ключу |
+| [2. join_multy](Code/2.%20join_multy.ipynb) | Переименовать столбцы и последовательно объединить три таблицы |
+| [3. concat](Code/3.%20concat.ipynb) | Собрать строки нескольких файлов и удалить дубликаты |
+| [4. pivot](Code/4.%20pivot.ipynb) | Собрать помесячные файлы, добавить справочник и построить сводную таблицу с итогами |
+| [5. Query](Code/5.%20Query.ipynb) | Выполнить запросы к MySQL и ClickHouse с параметрами |
+| [Clear](Code/Clear.ipynb) | Посмотреть пути входной и выходной папок без удаления файлов |
 
-[Журнал изменений](CHANGELOG.md)
+Перед запуском замените имена файлов, ключи объединения и названия столбцов на свои. В `Query.ipynb` укажите доступные базы и таблицы.
 
-Руководство по `Object` сохранено из прежнего README и описывает интерфейс класса, а не новые отдельные функции.
+## Запросы к базам данных
 
-## Структура
+Задайте `HOST`, `PORT`, `USER` и `PASSWORD` с префиксом нужной базы — `CLICKHOUSE_` или `MYSQL_`. Имя базы передайте в `dbname`. Подробности и примеры параметров приведены в [настройках подключения](.docs/database.md#настройка).
+
+Для проверки соединения достаточно запроса без обращения к рабочим таблицам. Замените `db_one` на имя доступной базы. Подключение открывается при создании объекта.
+
+### ClickHouse
+
+```python
+from Code.scripts.db import ClickHouseConn
+
+click = ClickHouseConn(dbname='db_one')
+try:
+    result = click.query('SELECT 1 AS value')
+finally:
+    click.close()
+
+if result is not None:
+    print(result.head())
+```
+
+### MySQL
+
+```python
+from Code.scripts.db import MySQLConn
+
+mysql = MySQLConn(dbname='db_one')
+try:
+    result = mysql.query('SELECT 1 AS value')
+finally:
+    mysql.close()
+
+if result is not None:
+    print(result.head())
+```
+
+Успешный запрос возвращает `DataFrame`, в том числе с нулём строк. При ошибке подключения или выполнения запроса `query()` может вернуть `None`. В этом случае проверьте сообщения в логе.
+
+## Структура проекта
 
 ```text
-Code/scripts/functions.py   функции для DataFrame и файлов
-Code/scripts/processing.py  класс Object
-Code/scripts/db.py          подключения к базам данных
-Code/                       шаблоны и примеры в Jupyter
-work_case/                  рабочие скрипты и ноутбуки пользователя
-Input/ и Output/            каталоги для файлов
-.docs/                      подробная документация
+Easyframe/
+├── Code/
+│   ├── scripts/
+│   │   ├── functions.py    чтение, обработка и экспорт таблиц
+│   │   ├── db.py           ClickHouseConn и MySQLConn
+│   │   ├── processing.py   класс Object
+│   │   ├── load_env.py     загрузка окружения и проверка путей
+│   │   └── logger.py       настройка логирования
+│   └── *.ipynb             функциональные шаблоны
+├── .docs/
+│   ├── Functions templates/
+│   ├── Pandas templates/
+│   ├── Object templates/
+│   ├── functions.md
+│   ├── database.md
+│   └── object-legacy.md
+├── Input/                  исходные файлы
+├── Output/                 готовые выгрузки
+├── work_case/              рабочие ноутбуки и скрипты
+├── .env                    локальные настройки
+├── .gitignore
+├── reqirements.txt
+├── CHANGELOG.md
+└── README.md
 ```
 
-Папку `work_case/` можно использовать для своих рабочих задач: возьмите подходящий ноутбук из `Code/` как образец и адаптируйте его к своим данным.
+## Справочники
+
+- [Функции для работы с таблицами и файлами](.docs/functions.md)
+- [ClickHouseConn](.docs/database.md#clickhouseconn) · [MySQLConn](.docs/database.md#mysqlconn) · [Время и часовые пояса](.docs/database.md#время-и-часовые-пояса)
+- [Руководство по классу Object](.docs/object-legacy.md)
+- [Журнал изменений](CHANGELOG.md)
