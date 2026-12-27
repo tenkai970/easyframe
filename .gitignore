@@ -1,7 +1,11 @@
-.idea/
-/Input/*
-!/Input/.gitkeep
+.env
+.env.*
+!.env.example
 
-/Output/*
-!/Output/.gitkeep
-/Extensions/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+
+/work_case/*
+!/work_case/.gitkeep
